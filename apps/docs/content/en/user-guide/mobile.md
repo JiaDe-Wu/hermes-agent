@@ -102,6 +102,37 @@ Cloudflare Tunnel reaches your host over an outbound connection from `cloudflare
    - **Do not layer Cloudflare Access in front of this route:** Hermes Mobile and Hermes Desktop need direct access to the Webapp's Nous Portal OAuth gate without an extra Cloudflare Access login wall in front.
 5. If `cloudflared` runs on **another machine or container** on your LAN rather than on the same host over `127.0.0.1`, bind the Webapp to a reachable interface and add the proxy's IP or dedicated subnet to `dashboard.trusted_proxies` in `~/.hermes/config.yaml` (see [Public URL and trusted proxies](./features/webapp-auth.md#public-url-and-trusted-proxies)).
 
+### Hosts with no public address or open inbound ports
+
+A cloud VM in a private subnet, with no public IP and no inbound firewall rules, can still serve Hermes Mobile. Whatever you put in front of the gateway has to meet these conditions:
+
+- **HTTPS to the phone.** Voice input and other secure-context features only work on an `https://` address.
+- **WebSocket upgrades pass through** on `/api/ws`, and idle sockets stay open.
+- **Requests reach the gateway unchanged:** the `Host` header, `Authorization`, `X-Hermes-Session-Token`, cookies, and the query string (WebSocket sign-in uses `/api/ws?token=`). Turn response caching off.
+- **`webapp.public_url` is the exact `https://` origin the phone uses.** Hermes adds that host to its `Host` and `Origin` allowlist and answers `400` to other hosts.
+- **A sign-in provider is configured.** Nous Portal OAuth is the default choice. On a host that cannot use it, provision a [deployment session token](./features/webapp-auth.md#deployment-session-token) in the gateway's environment and choose **Token** under **Sign In** in the app.
+
+:::danger[A forwarder to `127.0.0.1` needs `webapp.public_url`]
+With `webapp.host` on loopback and no `webapp.public_url`, the sign-in gate is off (see [When the sign-in gate engages](./features/webapp-auth.md#when-the-sign-in-gate-engages)). If a tunnel or proxy answers `400` for the `Host` header, set `webapp.public_url`. Do not rewrite `Host` to `127.0.0.1` in the proxy: that makes every request look local. Before you share the URL, check that `curl -s http://127.0.0.1:9120/api/status | jq .auth_required` prints `true`.
+:::
+
+These front doors meet the conditions above and only need outbound connections from the host (for example through a NAT gateway):
+
+- **Tailscale Serve (Option A above).** Sign a headless server in with an auth key (`sudo tailscale up --auth-key=<tskey-auth-...> --hostname=hermes`), then run the Option A commands with `sudo`. The phone needs the Tailscale app, which takes Android's single VPN slot. When both the host and the phone sit behind restrictive NAT or firewalls, Tailscale cannot connect them peer to peer and relays traffic through its DERP servers, which is slower; allowing inbound UDP `41641` on the host may restore direct connections ([Tailscale firewall ports](https://tailscale.com/kb/1082/firewall-ports)).
+- **Cloudflare Tunnel (Option B above).** `cloudflared` dials Cloudflare on port `7844` ([Tunnel with firewall](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)). Nothing to install on the phone. Needs a Cloudflare account and a domain on Cloudflare DNS.
+- **A CDN that reaches a private origin**, for example Amazon CloudFront with a [VPC origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html). Bind `webapp.host` to the instance's private IP, allow port `9120` only from the CDN's origin-facing address list (for CloudFront, the managed prefix list `com.amazonaws.global.cloudfront.origin-facing`), use an HTTPS-only behavior with caching disabled that forwards all viewer headers, cookies, and query strings, and set `webapp.public_url` to the distribution's `https://` URL. Nothing to install on the phone and no domain needed. The URL is on the public internet, so the gateway's sign-in is the only gate: use Nous Portal OAuth or a long session token, and consider a rate-limiting rule in front. A CloudFormation template and walkthrough are in [sample-hermes-agent-on-aws-with-bedrock](https://github.com/JiaDe-Wu/sample-hermes-agent-on-aws-with-bedrock/blob/main/docs/mobile-app-cloudfront.md).
+
+The app's **SSH & Mosh** tab does not apply to these hosts: it needs an SSH port your phone can reach. Use the **Gateway address** tab with the `https://` URL.
+
+Verify a token-gated gateway from any computer before you connect the phone:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<your-hostname>/api/sessions
+# 401
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://<your-hostname>/api/sessions
+# 200
+```
+
 ## 4. Enable Nous Portal OAuth and Web access
 
 Authenticate with **Nous Portal OAuth** (strongly recommended over basic username/password auth) and register the `https://` URL from Step 3 either in **Hermes Desktop** or from the **CLI**:
